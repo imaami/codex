@@ -2,6 +2,7 @@
 #![cfg(unix)]
 use std::collections::BTreeMap;
 
+use super::HelperSource;
 use super::InstallMode;
 use super::prepare_from_package;
 use super::validate_package;
@@ -50,6 +51,152 @@ fn package(root: &Path, version: &str) -> PathBuf {
     )
     .expect("manifest");
     bin
+}
+
+fn set_helper_source(root: &Path, helper_source: serde_json::Value) {
+    let path = root.join("codex-package.json");
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read manifest")).expect("manifest");
+    metadata["helperSource"] = helper_source;
+    std::fs::write(path, metadata.to_string()).expect("write manifest");
+}
+
+#[cfg(target_os = "linux")]
+fn system_package(root: &Path) -> PathBuf {
+    let bin = package(root, "0.163.0");
+    set_helper_source(root, serde_json::json!("system"));
+    for directory in ["codex-path", "codex-resources"] {
+        std::fs::remove_dir_all(root.join(directory)).expect("remove bundled helpers");
+    }
+    bin
+}
+
+#[test]
+fn bundled_packages_still_require_helpers() {
+    let mut helpers = vec!["codex-path/rg"];
+    if cfg!(target_os = "linux") {
+        helpers.push("codex-resources/bwrap");
+    }
+    for explicit in [false, true] {
+        for helper in &helpers {
+            let temp = tempfile::TempDir::new().expect("temp");
+            package(temp.path(), "0.163.0");
+            if explicit {
+                set_helper_source(temp.path(), serde_json::json!("bundled"));
+            }
+            assert_eq!(
+                validate_package(temp.path(), "bin/codex").unwrap(),
+                HelperSource::Bundled
+            );
+            std::fs::remove_file(temp.path().join(helper)).expect("remove helper");
+            let error =
+                validate_package(temp.path(), "bin/codex").expect_err("missing bundled helper");
+            assert!(error.to_string().contains(*helper));
+        }
+    }
+}
+
+#[test]
+fn rejects_invalid_helper_source() {
+    for source in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!(1),
+        serde_json::json!([]),
+        serde_json::json!({}),
+        serde_json::json!("unknown"),
+    ] {
+        let temp = tempfile::TempDir::new().expect("temp");
+        package(temp.path(), "0.163.0");
+        set_helper_source(temp.path(), source);
+        let error = validate_package(temp.path(), "bin/codex").expect_err("invalid helper source");
+        assert!(error.to_string().contains("invalid package helperSource"));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn rejects_system_helpers_on_other_platforms() {
+    let temp = tempfile::TempDir::new().expect("temp");
+    package(temp.path(), "0.163.0");
+    set_helper_source(temp.path(), serde_json::json!("system"));
+    let error = validate_package(temp.path(), "bin/codex").expect_err("Linux only");
+    assert!(error.to_string().contains("only supported on Linux"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn system_packages_still_require_executable_binaries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for name in ["bin/codex", "bin/codex-code-mode-host"] {
+        let temp = tempfile::TempDir::new().expect("temp");
+        system_package(temp.path());
+        assert_eq!(
+            validate_package(temp.path(), "bin/codex").unwrap(),
+            HelperSource::System
+        );
+        let binary = temp.path().join(name);
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644))
+            .expect("remove executable permission");
+        let error = validate_package(temp.path(), "bin/codex").expect_err("nonexecutable binary");
+        assert!(error.to_string().contains("is not executable"));
+        std::fs::remove_file(binary).expect("remove binary");
+        let error = validate_package(temp.path(), "bin/codex").expect_err("missing binary");
+        assert!(error.to_string().contains(name));
+    }
+
+    let temp = tempfile::TempDir::new().expect("temp");
+    system_package(temp.path());
+    std::fs::remove_file(temp.path().join("codex-package.json")).expect("remove manifest");
+    let error = validate_package(temp.path(), "bin/codex").expect_err("missing manifest");
+    assert!(error.to_string().contains("missing codex-package.json"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn system_packages_still_reject_escaping_links() {
+    let temp = tempfile::TempDir::new().expect("temp");
+    let source = temp.path().join("package");
+    system_package(&source);
+    let external = temp.path().join("external");
+    std::fs::write(&external, b"outside the package").expect("external file");
+    std::os::unix::fs::symlink(&external, source.join("external")).expect("escaping link");
+    let error = super::package_tree(&source, /*destination*/ None, &mut BTreeMap::new())
+        .expect_err("escaping link");
+    assert!(error.to_string().contains("package link escapes its root"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn seeds_and_pins_system_helper_package() {
+    let temp = tempfile::TempDir::new().expect("temp");
+    let source = temp.path().join("package");
+    let bin = system_package(&source);
+    let home = temp.path().join("home");
+    prepare_from_package(
+        &daemon(&home),
+        &DaemonSettings::default(),
+        InstallMode::Missing,
+        Some(&source),
+        &bin,
+        |_| Ok(true),
+    )
+    .await
+    .expect("seed system helper package");
+
+    let root = home.join("packages/app-server-daemon");
+    let selected = root
+        .join("current")
+        .canonicalize()
+        .expect("selected release");
+    assert_eq!(
+        validate_package(&selected, "bin/codex").unwrap(),
+        HelperSource::System
+    );
+    assert!(!selected.join("codex-path").exists());
+    assert!(!selected.join("codex-resources").exists());
+    assert!(!root.join("auto-update-version").exists());
 }
 
 #[tokio::test]
