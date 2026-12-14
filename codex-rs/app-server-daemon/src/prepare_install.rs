@@ -300,7 +300,7 @@ async fn prepare_from_package(
     } else {
         digest
     };
-    validate_package(stage.path(), entrypoint)?;
+    let helper_source = validate_package(stage.path(), entrypoint)?;
     let binary_version =
         managed_install::managed_codex_version(&stage.path().join(entrypoint)).await?;
     anyhow::ensure!(
@@ -389,6 +389,8 @@ async fn prepare_from_package(
     let canonical_source = source.canonicalize()?;
     let follows_latest = mode == InstallMode::Missing
         && stable
+        // OS-managed helper dependencies must not switch to a bundled release.
+        && helper_source != HelperSource::System
         && (standalone.join("current").canonicalize().ok().as_deref()
             != Some(canonical_source.as_path())
             || std::fs::read_to_string(standalone.join("auto-update-version"))
@@ -568,29 +570,57 @@ fn stable_version(value: &str) -> Option<semver::Version> {
         .then_some(version)
 }
 
-fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HelperSource {
+    Bundled,
+    System,
+}
+
+fn package_helper_source(root: &Path) -> Result<HelperSource> {
+    let manifest_path = root.join("codex-package.json");
+    anyhow::ensure!(
+        manifest_path.is_file(),
+        "local Codex package is missing codex-package.json; reinstall the CLI or use the standalone installer"
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+    match metadata.get("helperSource") {
+        None => Ok(HelperSource::Bundled),
+        Some(serde_json::Value::String(source)) if source == "bundled" => Ok(HelperSource::Bundled),
+        Some(serde_json::Value::String(source)) if source == "system" => {
+            anyhow::ensure!(
+                cfg!(target_os = "linux"),
+                "system package helpers are only supported on Linux"
+            );
+            Ok(HelperSource::System)
+        }
+        Some(_) => Err(anyhow!(
+            "invalid package helperSource; expected \"bundled\" or \"system\""
+        )),
+    }
+}
+
+fn validate_package(root: &Path, entrypoint: &str) -> Result<HelperSource> {
+    let helper_source = package_helper_source(root)?;
     let code_mode_host = Path::new(entrypoint).with_file_name(if cfg!(windows) {
         "codex-code-mode-host.exe"
     } else {
         "codex-code-mode-host"
     });
     let code_mode_host = code_mode_host.to_string_lossy();
-    let mut names = vec![
-        "codex-package.json",
-        entrypoint,
-        code_mode_host.as_ref(),
-        if cfg!(windows) {
+    let mut names = vec!["codex-package.json", entrypoint, code_mode_host.as_ref()];
+    if helper_source == HelperSource::Bundled {
+        names.push(if cfg!(windows) {
             "codex-path/rg.exe"
         } else {
             "codex-path/rg"
-        },
-    ];
+        });
+    }
     if cfg!(windows) {
         names.extend([
             "codex-resources/codex-command-runner.exe",
             "codex-resources/codex-windows-sandbox-setup.exe",
         ]);
-    } else if cfg!(target_os = "linux") {
+    } else if cfg!(target_os = "linux") && helper_source == HelperSource::Bundled {
         names.push("codex-resources/bwrap");
     }
     for name in names {
@@ -609,7 +639,7 @@ fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(helper_source)
 }
 
 fn platform_target() -> Result<&'static str> {
