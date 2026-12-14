@@ -6,10 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [package.metadata.deb]
-revision = "2"
+revision = "1"
 maintainer = "Local Builder <builder@localhost>"
 section = "devel"
-depends = "$auto, codex-common (= 0.177.4-2)"
+depends = "$auto, codex-common (= 0.177.4-1)"
 preserve-symlinks = true
 assets = [
     ["target/release/codex-code-mode-host", "usr/lib/codex/bin/codex-code-mode-host", "755"],
