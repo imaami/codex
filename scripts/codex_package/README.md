@@ -104,3 +104,63 @@ DotSlash manifest at `scripts/codex_package/rg`. Downloaded archives are cached
 under `$TMPDIR/codex-package/<target>-rg` and are reused only after the recorded
 size and SHA-256 digest have been verified. Pass `--rg-bin` to use a local
 ripgrep executable instead.
+
+## Debian packages with system helpers
+
+The Debian packaging keeps `codex-cli`, `codex-code-mode-host`, and
+`codex-common` separate. Each binary package installs its executable under
+`/usr/lib/codex/bin` and a relative symlink under `/usr/bin`. The CLI package
+also retains its existing `logs_client` executable under `/usr/bin`.
+
+`codex-common` contains `/usr/lib/codex/codex-package.json` and depends on
+Debian's `ripgrep`, `bubblewrap`, and `ca-certificates` packages. It contains no
+helper executables, copies, or helper symlinks. Its manifest declares
+`"helperSource": "system"`: the CLI and its daemon snapshot use `rg` and a
+compatible `bwrap` from `PATH`, using the existing system-helper lookup and
+bubblewrap capability checks. Keep `/usr/bin` on the CLI and daemon's `PATH`.
+There is no need to build `codex-bwrap` for these Debian packages.
+
+The daemon accepts this manifest option only on Linux. It still requires the
+CLI and code-mode host and retains all package-tree symlink confinement checks.
+Packages without this option continue to require their bundled helpers. A
+daemon seeded from a system-helper package is pinned to that local build, so
+the upstream updater does not replace it with a separately bundled release.
+
+Build from the repository root after applying any source-build fixes you need:
+
+```bash
+sudo apt install dpkg-dev binutils python3 ripgrep bubblewrap
+cargo install cargo-deb --locked
+python3 scripts/build_codex_common_deb.py
+cd codex-rs
+cargo deb -p codex-code-mode-host
+cargo deb -p codex-cli
+sudo apt install ./target/debian/codex-{common,code-mode-host,cli}_0.163.0-2_amd64.deb
+```
+
+The common-package builder requires Python 3.11 or newer. It builds metadata
+only; it does not invoke Cargo, download binaries, install packages, or start
+services. Normal Codex build prerequisites still apply to the two Cargo builds.
+If the binaries have already been built, `cargo deb --no-build` may be used.
+The Rust dependency manifests and lockfile are otherwise unchanged.
+
+The default target is the native GNU Linux target. For a musl or cross build,
+pass the same `--target` to the common-package builder and both `cargo deb`
+commands. Supported targets are x86-64 and AArch64, GNU or musl. Install the
+three filenames printed by the builders; Cargo may use a target-specific output
+directory. The common package is architecture-specific because its manifest
+records the target, even though it contains no binaries.
+
+All three packages use revision `2` to upgrade the default `cargo-deb` revision
+`1`. The CLI depends on the matching host and common packages; the host depends
+on the matching common package. To change the version or revision, update both
+Cargo manifests' Debian dependency strings and revisions together. The common
+builder derives its version from the workspace and verifies those dependencies.
+It refuses to overwrite an existing output; remove that file or choose another
+`--output-dir` to rebuild.
+
+After installation, run `codex remote-control start` and
+`codex remote-control pair`. The daemon owns a snapshot of the CLI and host;
+upgrading their Debian packages does not replace that snapshot automatically.
+Use `codex app-server daemon update --from-cli` to select an upgraded local
+build. System helper updates take effect through Debian's regular packages.
