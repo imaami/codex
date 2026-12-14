@@ -1,0 +1,98 @@
+name: Debian Sid packages
+
+on:
+  push:
+    branches:
+      - "debian-split-runtime-rust-v*"
+    tags:
+      - "debian-v*.*.*-*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    name: Build on Sid (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:sid
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - name: Upgrade to current Sid and install build dependencies
+        run: |
+          apt-get update --error-on=any
+          apt-get -y --no-install-recommends dist-upgrade
+          apt-get -y --no-install-recommends install \
+            build-essential dpkg-dev binutils pkg-config cmake libcap-dev \
+            libasound2-dev libssl-dev liblzma-dev ca-certificates curl git python3 cargo rustc
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build split Debian packages
+        run: |
+          cargo install cargo-deb --version 3.8.0 --locked --root /usr/local
+          ./build.sh
+
+      - name: Verify the release version and install all three packages
+        working-directory: codex-rs/target/debian
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(dpkg-deb --field codex-common_*.deb Version)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "debian-v$version" ]]; then
+            echo "Expected tag debian-v$version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          apt-get -y --no-install-recommends install \
+            ./codex-{common,code-mode-host,cli}_"${version}_${ARCH}".deb
+          codex --version
+          test -x /usr/bin/codex-code-mode-host
+          test -x /usr/lib/codex/bin/codex-exec-server
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: debian-${{ matrix.arch }}
+          path: codex-rs/target/debian/*.deb
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: debian-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish both architectures to GitHub Releases
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#debian-v}
+          packages=(codex-{common,code-mode-host,cli}_"${version}"_{amd64,arm64}.deb)
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Codex $version for Debian Sid" \
+            --notes "Download codex-common, codex-code-mode-host and codex-cli for your architecture and install all three together with apt." \
+            "${packages[@]}" SHA256SUMS

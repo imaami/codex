@@ -132,8 +132,8 @@ toolchain in `codex-rs/rust-toolchain.toml` or matching Debian packages:
 
 ```bash
 sudo apt install build-essential dpkg-dev binutils pkg-config cmake libcap-dev \
-  libasound2-dev libssl-dev ca-certificates curl git python3 cargo rustc
-cargo install cargo-deb --locked
+  libasound2-dev libssl-dev liblzma-dev ca-certificates curl git python3 cargo rustc
+cargo install cargo-deb --version 3.8.0 --locked
 export PATH="$HOME/.cargo/bin:$PATH"
 ./build.sh
 ```
@@ -148,7 +148,7 @@ Install all three files from the same build together. For example, on amd64:
 
 ```bash
 cd codex-rs/target/debian
-sudo apt install ./codex-{common,code-mode-host,cli}_0.177.4-2_amd64.deb
+sudo apt install ./codex-{common,code-mode-host,cli}_0.177.4-1_amd64.deb
 ```
 
 To package existing release binaries instead, run the following from the
@@ -169,11 +169,12 @@ Supported targets are x86-64 and AArch64, GNU or musl. Cargo may use a
 target-specific output directory. The common package is architecture-specific
 because its manifest records the target, even though it contains no binaries.
 
-All three packages use revision `2` to upgrade the default `cargo-deb` revision
-`1`. The CLI depends on the matching host and common packages; the host depends
-on the matching common package. To change the version or revision, update both
-Cargo manifests' Debian dependency strings and revisions together. The common
-builder derives its version from the workspace and verifies those dependencies.
+Start each new upstream version at Debian revision `1`. Increment the revision
+only for packaging changes to that same upstream version. Update both Cargo
+manifests' Debian revisions and exact dependency pins together: the CLI depends
+on the matching host and common packages, and the host depends on the matching
+common package. The common builder derives its version from the workspace and
+verifies those dependencies.
 When run on its own, it refuses to overwrite an existing output; remove that
 file or choose another `--output-dir` to rebuild.
 
@@ -182,3 +183,22 @@ After installation, run `codex remote-control start` and
 upgrading their Debian packages does not replace that snapshot automatically.
 Use `codex app-server daemon update --from-cli` to select an upgraded local
 build. System helper updates take effect through Debian's regular packages.
+
+### GitHub Releases for Debian Sid
+
+Enable GitHub Actions on the fork before pushing. The `Debian Sid packages`
+workflow builds and installs the three packages on native amd64 and arm64
+runners in fresh `debian:sid` containers upgraded from the current Sid archive.
+Pushes to `debian-split-runtime-rust-v*` branches produce Actions artifacts only.
+
+To publish a release, tag the desired commit on the packaging branch with
+`debian-v<upstream-version>-<revision>` and push that tag. For example:
+
+```bash
+git tag debian-v0.177.4-1
+git push origin refs/tags/debian-v0.177.4-1
+```
+
+The tag build must match the Debian package version. Once both architectures
+pass, the workflow publishes all six `.deb` files and `SHA256SUMS` together.
+The upstream `rust-v*` tag is not changed.
