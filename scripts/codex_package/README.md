@@ -189,6 +189,9 @@ build. System helper updates take effect through Debian's regular packages.
 Enable GitHub Actions on the fork before pushing. The `Debian Sid packages`
 workflow builds and installs the three packages on native amd64 and arm64
 runners in fresh `debian:sid` containers upgraded from the current Sid archive.
+To limit peak memory and disk use on hosted runners, the workflow uses one
+Cargo job, 16 codegen units, and no debug info or link-time optimization.
+Local `./build.sh` builds still use the workspace release profile by default.
 Pushes to `debian-split-runtime-rust-v*` branches produce Actions artifacts only.
 
 To publish a release, tag the desired commit on the packaging branch with

@@ -29,7 +29,13 @@ jobs:
         shell: bash
     env:
       DEBIAN_FRONTEND: noninteractive
+      # Avoid overlapping the peak memory use of the app server, TUI and binary links.
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      # Sid's prebuilt Rust standard library includes debug info even with debug=0.
+      CARGO_PROFILE_RELEASE_STRIP: "debuginfo"
     steps:
       - name: Upgrade to current Sid and install build dependencies
         run: |
