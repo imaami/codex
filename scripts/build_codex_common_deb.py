@@ -39,9 +39,14 @@ def build(args: argparse.Namespace) -> Path:
         with (REPO_ROOT / "codex-rs" / crate / "Cargo.toml").open("rb") as source:
             metadata = tomllib.load(source)["package"]["metadata"]["deb"]
         revision = metadata["revision"]
-        expected = f"codex-common (= {version}-{revision})"
-        if expected not in [item.strip() for item in metadata["depends"].split(",")]:
-            raise RuntimeError(f"update {crate}'s codex-common dependency to {expected}")
+        depends = [item.strip() for item in metadata["depends"].split(",")]
+        required = ["codex-common"]
+        if crate == "cli":
+            required.append("codex-code-mode-host")
+        for name in required:
+            expected = f"{name} (= {version}-{revision})"
+            if expected not in depends:
+                raise RuntimeError(f"update {crate}'s {name} dependency to {expected}")
         revisions.add(revision)
     if len(revisions) != 1:
         raise RuntimeError("cli and code-mode-host Debian revisions must match")
@@ -68,6 +73,7 @@ def build(args: argparse.Namespace) -> Path:
             "target": target,
             "variant": "codex",
             "entrypoint": "bin/codex",
+            "execServer": "bin/codex-exec-server",
             "helperSource": "system",
         }
         (runtime / "codex-package.json").write_text(
