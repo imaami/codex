@@ -4,6 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[package.metadata.deb]
+revision = "2"
+depends = "$auto, codex-common (= 0.163.0-2)"
+preserve-symlinks = true
+assets = [
+    ["target/release/codex-code-mode-host", "usr/lib/codex/bin/codex-code-mode-host", "755"],
+    ["debian/codex-code-mode-host", "usr/bin/codex-code-mode-host", "755"],
+]
+
 [[bin]]
 name = "codex-code-mode-host"
 path = "src/main.rs"
